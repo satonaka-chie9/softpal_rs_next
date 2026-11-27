@@ -1,0 +1,25 @@
+{
+  "id": "FEAT-002",
+  "type": "feat",
+  "description": "Add Android build support using android-activity 0.6 and winit 0.30's android-native-activity feature (already enabled in the workspace). Add an android_main entry point that winit 0.30 requires, gated to target_os = android. The existing SenaGameActivity.java approach used by the pal-vm crate (JNI + C ABI) does not apply here — acpx-engine uses a winit event loop, so the android_main pattern is correct. FEAT-002 depends on FEAT-001 having cleaned up the old ndk/ndk-glue/android-activity 0.4 deps.",
+  "status": "completed",
+  "steps": [
+    "In crates/acpx-engine/Cargo.toml, add android-activity as an optional dep: `android-activity = { version = \"0.6\", features = [\"native-activity\"], optional = true }`. Add a new feature: `android = [\"android-activity\"]`. Add a [lib] section with `crate-type = [\"cdylib\", \"rlib\"]` — rlib is needed so the existing binary still builds; cdylib is needed so Android can link the .so. NOTE: If a [lib] section already exists, merge; if not, add it. The lib name should be `\"acpx_engine\"` (matching the package name with underscores).",
+    "Create crates/acpx-engine/src/android.rs. This file is the Android entry point. It is only compiled on Android (the cfg guard is added in lib.rs). Content: `use winit::event_loop::EventLoop; use winit::platform::android::EventLoopBuilderExtAndroid; pub use winit::platform::android::activity::AndroidApp; #[no_mangle] fn android_main(app: AndroidApp) { env_logger::Builder::from_env(env_logger::Env::default().default_filter_or(\"info\")).init(); let config = crate::config::EngineConfig::default(); crate::window::run_with_android(config, false, app).unwrap_or_else(|e| log::error!(\"android_main: {e:#}\")); }`",
+    "In crates/acpx-engine/src/window.rs, add a new pub function `run_with_android` gated to `#[cfg(target_os = \"android\")]`: it creates an EventLoop with `.with_android_app(app)`, then runs `WindowHost::new(config, auto_advance)?` and calls `event_loop.run_app(&mut host)`. The existing `run()` function stays unchanged for Linux. Import `use winit::platform::android::EventLoopBuilderExtAndroid;` inside the cfg block.",
+    "In crates/acpx-engine/src/lib.rs, add `#[cfg(all(target_os = \"android\", feature = \"android\"))] pub mod android;` near the other mod declarations.",
+    "In crates/acpx-engine/src/window.rs, add `use winit::event_loop::EventLoopBuilder;` (needed for the builder pattern). The existing `EventLoop::new()` call in `run()` stays; the new `run_with_android` uses `EventLoopBuilder::new().with_android_app(app).build()?`."
+  ],
+  "acceptance_criteria": [
+    "cargo check -p acpx-engine --features android exits with code 0 on the Linux host (android_main is #[cfg(target_os = \"android\")] guarded so it is not compiled on the host)",
+    "cargo check -p acpx-engine exits with code 0 (no regression to default build)",
+    "cargo check -p acpx-engine --features audio-kira exits with code 0 (no regression to audio build)"
+  ],
+  "verification": [
+    "cargo check -p acpx-engine --features android",
+    "cargo check -p acpx-engine --features audio-kira",
+    "cargo check -p acpx-engine"
+  ],
+  "blocked_reason": null,
+  "findings": "android-activity 0.6 must be declared in [target.'cfg(target_os = \"android\")'.dependencies] (not [dependencies]) because ndk-sys (a transitive dep) has a compile_error! guard that rejects non-Android host compilation. This matches how winit 0.30 itself declares the same dep. The 'android' feature entry still reads `android = [\"android-activity\"]`; on a Linux host the dep simply doesn't exist and the feature acts as a no-op activation (the cfg guard in android.rs/lib.rs ensures no Android code is compiled on the host). The [lib] crate-type=[\"cdylib\",\"rlib\"] addition is compatible with the existing main.rs binary target — Cargo treats lib and bin separately. All three verification checks pass: cargo check -p acpx-engine --features android, cargo check -p acpx-engine --features audio-kira, cargo check -p acpx-engine."
+}

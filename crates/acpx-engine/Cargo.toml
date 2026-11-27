@@ -5,6 +5,10 @@ edition = "2021"
 license = "MPL-2.0"
 description = "ACPX Engine (ESCUDE) port in Rust"
 
+[lib]
+name = "acpx_engine"
+crate-type = ["cdylib", "rlib"]
+
 [dependencies]
 anyhow = { workspace = true }
 clap = { workspace = true, features = ["derive"] }
@@ -41,9 +45,15 @@ bincode = "1.3"
 toml = "0.8"
 dirs = "5.0"
 
+# Android-only dependency: ndk-sys (pulled in by android-activity) refuses to
+# compile for non-Android hosts, so the dep is target-gated like winit does it.
+[target.'cfg(target_os = "android")'.dependencies]
+android-activity = { version = "0.6", features = ["native-activity"], optional = true }
+
 [features]
 default = ["renderer-software"]
 renderer-wgpu = []
 renderer-software = ["softbuffer"]
 audio-kira = ["kira"]
 audio-symphonia = ["symphonia"]
+android = ["android-activity"]
