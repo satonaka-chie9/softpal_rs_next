@@ -1,0 +1,32 @@
+{
+  "id": "FEAT-001",
+  "type": "feat",
+  "description": "Replace the dummy kira types in the kira_backend module of src/audio.rs with the real kira 0.12.1 API. Also clean up the stale ndk/ndk-glue/android-activity 0.4 deps and old android feature from Cargo.toml. The current compile error is: 'no method named add_sub_track found for struct AudioManager' because the inner dummy AudioManager defined add_sub_track as an associated function (no &self). The fix is to delete all inner dummy structs and import from kira directly.",
+  "status": "completed",
+  "steps": [
+    "Open crates/acpx-engine/src/audio.rs. Inside the `kira_backend` module (starting at line ~52), delete the five inner dummy struct definitions: `struct AudioManager`, `struct AudioManagerSettings`, `struct StaticSoundData`, `struct StaticSoundSettings`, `struct TrackHandle`, `struct TrackBuilder`, and their `impl` blocks (lines ~52–85).",
+    "Add imports at the top of the kira_backend module: `use kira::{AudioManager, AudioManagerSettings, DefaultBackend, Tween, Decibels}; use kira::track::TrackBuilder; use kira::track::sub::handle::TrackHandle; use kira::sound::static_sound::{StaticSoundData, StaticSoundHandle, StaticSoundSettings}; use kira::sound::PlaybackState;`",
+    "Update KiraBackend struct: change `tracks: HashMap<AudioChannel, TrackHandle>` to `tracks: HashMap<AudioChannel, kira::track::TrackHandle>` and add `sound_handles: HashMap<AudioChannel, kira::sound::static_sound::StaticSoundHandle>` for active playback handles. The `manager: AudioManager` field becomes `manager: AudioManager<DefaultBackend>`. Remove `Arc` around `StaticSoundData` — it is `Clone` and cheaply cloned already. The `sounds: HashMap<SoundId, Arc<StaticSoundData>>` field can keep Arc or drop it; keep it for consistency.",
+    "Update KiraBackend::new(): Change `AudioManager::new(AudioManagerSettings::default())?` — this returns Result<Self, cpal::BuildStreamError>, so map the error with `.map_err(|e| anyhow::anyhow!(\"audio init: {e}\"))?`. Change `manager.add_sub_track(TrackBuilder::new())?` — this is now a `&mut self` method call on the real manager, same call site but manager must be `mut`. Add `sound_handles: HashMap::new()` to the constructor.",
+    "Update load_sound(): Replace `StaticSoundSettings::new().looping(loop_)` (nonexistent API) with the correct kira 0.12.1 pattern: decode the bytes with `StaticSoundData::from_cursor(std::io::Cursor::new(data.to_vec())).map_err(|e| anyhow::anyhow!(\"{e}\"))?`, then apply looping with `let sound = if loop_ { sound.loop_region(0.0..) } else { sound }`. Remove the `Arc::new` wrap (or keep it — StaticSoundData is Clone, Arc is optional). No StaticSoundSettings constructor argument to from_cursor.",
+    "Update play(): Get the track with `let track = self.tracks.get_mut(&channel)...`. Stop the previous sound handle on this channel if any: `if let Some(mut prev) = self.sound_handles.remove(&channel) { let _ = prev.stop(Tween::default()); }`. Get the sound with `self.sounds.get(&id).cloned()`. Call `let handle = track.play(sound)?;` mapping errors. Store `self.sound_handles.insert(channel, handle);`. Apply volume: `track.set_volume(amplitude_to_db(volume * channel_volume), Tween::default());`.",
+    "Update stop(): call `if let Some(mut h) = self.sound_handles.remove(&channel) { let _ = h.stop(Tween::default()); }`. Optionally also call `track.pause(Tween::default())` and immediately `track.resume(Tween::default())` to clear the track, but stopping the handle is sufficient.",
+    "Update pause()/resume(): call `track.pause(Tween::default())` / `track.resume(Tween::default())`.",
+    "Update set_volume(): call `track.set_volume(amplitude_to_db(vol), Tween::default())`.",
+    "Update is_playing(): check `self.sound_handles.get(&channel).map(|h| matches!(h.state(), PlaybackState::Playing)).unwrap_or(false)`.",
+    "Add a private helper `fn amplitude_to_db(amplitude: f32) -> Decibels { if amplitude <= 0.0 { Decibels::SILENCE } else { Decibels(20.0 * amplitude.max(1e-7_f32).log10()) } }` inside the kira_backend module.",
+    "In Cargo.toml for acpx-engine: remove `ndk = { version = \"0.7\", optional = true }`, `ndk-glue = { version = \"0.7\", optional = true }`, and `android-activity = { version = \"0.4\", optional = true }`. Remove the `android` feature line `android = [\"ndk\", \"ndk-glue\", \"android-activity\"]`. (FEAT-002 will add a new android feature with the correct deps.)"
+  ],
+  "acceptance_criteria": [
+    "cargo check -p acpx-engine --features audio-kira exits with code 0",
+    "No compilation errors in crates/acpx-engine/src/audio.rs",
+    "The kira_backend module imports from the real kira crate (no inner dummy struct definitions remain)",
+    "cargo check -p acpx-engine (default features, no audio-kira) still exits with code 0"
+  ],
+  "verification": [
+    "cargo check -p acpx-engine --features audio-kira",
+    "cargo check -p acpx-engine"
+  ],
+  "blocked_reason": null,
+  "findings": "Cargo.toml after FEAT-001 cleanup: ndk 0.7, ndk-glue 0.7, android-activity 0.4 deps removed; android feature removed. The [features] section now has only: default=[renderer-software], renderer-wgpu, renderer-software=[softbuffer], audio-kira=[kira], audio-symphonia=[symphonia]. FEAT-002 should add a new 'android' feature with the correct android-activity version (0.6+) targeting winit's android-native-activity integration. The acpx-engine crate does not yet reference android_main or any android-specific glue code, so FEAT-002 starts from a clean slate."
+}
