@@ -147,11 +147,6 @@ impl WindowHost {
             log::info!("window: exit requested");
         }
 
-        // Keep the frame rate near `target_fps` without spinning.
-        let elapsed = self.last_frame.elapsed();
-        if elapsed < self.frame_budget {
-            std::thread::sleep(self.frame_budget - elapsed);
-        }
         self.last_frame = Instant::now();
         Ok(())
     }
@@ -206,10 +201,25 @@ impl ApplicationHandler for WindowHost {
         }
     }
 
-    fn about_to_wait(&mut self, _event_loop: &ActiveEventLoop) {
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         log::trace!("window: about_to_wait frames={}", self.frames);
-        if let Some(window) = &self.window {
-            window.request_redraw();
+        if self.engine.is_none() {
+            // Engine not started yet; just wait for the resumed event.
+            return;
+        }
+        let next = self.last_frame + self.frame_budget;
+        let now = Instant::now();
+        if now >= next {
+            // Frame budget already elapsed: request a redraw immediately.
+            if let Some(window) = &self.window {
+                window.request_redraw();
+            }
+            event_loop.set_control_flow(ControlFlow::Poll);
+        } else {
+            // Sleep until the next frame is due, letting the OS handle other work.
+            // This prevents the busy-spin that ControlFlow::Wait + request_redraw
+            // caused while still delivering frames at target_fps.
+            event_loop.set_control_flow(ControlFlow::WaitUntil(next));
         }
     }
 }
@@ -220,7 +230,10 @@ impl ApplicationHandler for WindowHost {
 /// blocks on it.
 pub fn run(config: EngineConfig, auto_advance: bool) -> Result<()> {
     let event_loop = EventLoop::new().context("creating the winit event loop")?;
-    event_loop.set_control_flow(ControlFlow::Wait);
+    // Use Poll as the initial mode so the event loop does not sleep before the
+    // first window is created. Frame throttling is handled in about_to_wait via
+    // ControlFlow::WaitUntil once the engine is running.
+    event_loop.set_control_flow(ControlFlow::Poll);
     let mut host = WindowHost::new(config, auto_advance)?;
     event_loop
         .run_app(&mut host)
@@ -245,7 +258,10 @@ pub fn run_with_android(
         .with_android_app(app)
         .build()
         .context("creating the winit event loop for Android")?;
-    event_loop.set_control_flow(ControlFlow::Wait);
+    // Use Poll as the initial mode so the event loop does not sleep before the
+    // first window is created. Frame throttling is handled in about_to_wait via
+    // ControlFlow::WaitUntil once the engine is running.
+    event_loop.set_control_flow(ControlFlow::Poll);
     let mut host = WindowHost::new(config, auto_advance)?;
     event_loop
         .run_app(&mut host)
