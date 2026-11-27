@@ -1,0 +1,30 @@
+{
+  "project_type": "Rust workspace — multiple crates, the target crate is acpx-engine (binary + lib for a visual-novel engine port)",
+  "language": "Rust 2021 edition, rust-version = 1.87",
+  "build_system": "Cargo workspace with resolver 2; kira is vendored at vendor/kira and excluded from the workspace (exclude = [\"vendor/kira\"]) so it is a path dep. The workspace Cargo.toml already declares kira = { path = \"vendor/kira\", version = \"=0.12.1\", features = [\"mp3\",\"ogg\",\"vorbis\",\"flac\",\"wav\",\"pcm\"] }. The ogg/vorbis/mp3/wav/pcm features all transitively enable symphonia, which is what makes StaticSoundData::from_cursor available.",
+  "test_framework": "Rust built-in (cargo test). The acpx-engine crate currently has 0 tests — compilation success is the verification.",
+  "build_command": "cargo check -p acpx-engine",
+  "test_command": "cargo test -p acpx-engine",
+  "verification_instructions": "1. cargo check -p acpx-engine --features audio-kira  → must produce zero errors. 2. cargo check -p acpx-engine --features android  → must produce zero errors on the Linux host (android_main is #[cfg(target_os = \"android\")] guarded). 3. cargo test -p acpx-engine  → 0 tests pass, exit 0.",
+  "snapshot_or_generated_files": null,
+  "environment_constraints": "No Android SDK/NDK on this machine, so cross-compile checks for aarch64-linux-android are optional. The host check with --features android is sufficient for FEAT-002. Do not try to run the binary — it needs game assets from an external path.",
+  "contribution_requirements": "AGENTS.md: write code and comments in English. No hardcoded game-specific constants. The acpx-engine crate is an ACPX/ESCUDE engine port (not the pal-vm SoftPAL engine that the rest of the workspace targets).",
+  "key_patterns": "audio.rs already has the full AudioBackend trait and AudioEngine wrapper — only the kira_backend inner module needs to be rewritten. The inner module uses dummy structs that do not match kira 0.12.1 API. The kira::AudioManager method signatures are: new(AudioManagerSettings) -> Result<Self, B::Error>; add_sub_track(&mut self, TrackBuilder) -> Result<TrackHandle, ResourceLimitReached>; play(&mut self, D: SoundData) -> Result<D::Handle, PlaySoundError<D::Error>>. StaticSoundData::from_cursor(Cursor<T>) (no settings arg — settings are set via builder methods on the data). loop_region is set with sound_data.loop_region(0.0..) for looping from start-to-end. Volume is Decibels(f32) where 0.0 = identity, -60.0 = silence; amplitude-to-dB: Decibels(20.0 * amplitude.max(1e-7_f32).log10()). TrackHandle::play(StaticSoundData) returns StaticSoundHandle. StaticSoundHandle::stop(Tween) fades and stops. TrackHandle::set_volume(value: impl Into<Value<Decibels>>, tween: Tween). StaticSoundHandle::state() -> PlaybackState.",
+  "relevant_files": [
+    "crates/acpx-engine/Cargo.toml",
+    "crates/acpx-engine/src/audio.rs",
+    "crates/acpx-engine/src/lib.rs",
+    "crates/acpx-engine/src/window.rs",
+    "crates/acpx-engine/src/config.rs",
+    "vendor/kira/src/manager.rs",
+    "vendor/kira/src/manager/settings.rs",
+    "vendor/kira/src/track/sub/handle.rs",
+    "vendor/kira/src/track/sub/builder.rs",
+    "vendor/kira/src/sound/static_sound/data/from_file.rs",
+    "vendor/kira/src/sound/static_sound/settings.rs",
+    "vendor/kira/src/sound/static_sound/handle.rs",
+    "vendor/kira/src/decibels.rs",
+    "Cargo.toml"
+  ],
+  "directory_structure": "crates/acpx-engine/ — the target crate (audio.rs, lib.rs, window.rs, config.rs, scene.rs, etc.); vendor/kira/ — kira 0.12.1 vendored source (excluded from workspace); platform/android/ — Gradle Android project for the pal-vm engine (not acpx-engine); crates/pal-vm/ — different engine crate (the main SoftPAL port, not the target here)"
+}

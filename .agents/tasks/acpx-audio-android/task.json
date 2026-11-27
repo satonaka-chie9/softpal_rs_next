@@ -1,0 +1,7 @@
+{
+  "task_id": "task-acpx-audio-android",
+  "task_description": "Implement real kira 0.12.1 audio backend in acpx-engine (replacing dummy types in audio.rs kira_backend module) and add Android build support using android-activity 0.6 and winit 0.30's native-activity feature",
+  "status": "completed",
+  "feature_order": ["FEAT-001", "FEAT-002"],
+  "blocked_reason": null
+}
