@@ -9,6 +9,7 @@ pub mod database;
 pub mod lsf;
 pub mod lzw;
 pub mod menu;
+pub mod names;
 pub mod raster;
 pub mod native_procs;
 pub mod scene;
