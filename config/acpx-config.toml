@@ -1,0 +1,63 @@
+text_speed = 75
+frame_fade = [
+    60,
+    40,
+]
+skip_text = 0
+skip_speed = 0
+skip_menu = 0
+auto_speed = 75
+auto_menu = 0
+read_color = 2164244382
+window = 1
+confirm = 4294967295
+notice = 1
+mouse_hide = 0
+mouse_assist = 0
+mouse_assign = 0
+quick_return = 0
+master_volume = 100
+master_mute = 0
+sound_volume = [
+    80,
+    80,
+    80,
+    80,
+    80,
+    80,
+    80,
+]
+sound_mute = [
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+]
+voice_cut = 1
+chara_volume = [
+    100,
+    100,
+    100,
+    100,
+    100,
+    100,
+    100,
+    100,
+    100,
+    100,
+]
+chara_mute = [
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+]
