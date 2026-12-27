@@ -20,7 +20,7 @@ copy it to a writable device directory for gameplay and saves.
 |---|---|---|
 | macOS | `platform/scripts/package_macos_dmg.sh` | DMG with the native launcher |
 | iOS | `platform/scripts/package_ios_altstore_ipa.sh` | IPA; Xcode and the signing requirements in the script apply |
-| Android | `platform/scripts/package_android_apk.sh` | APK; Android SDK/NDK and JDK required |
+| Android | `platform/scripts/package_android_apk.sh` | APK; Android SDK/NDK and JDK required. Bundles both engines: the SoftPAL VM (`libsena.so`, JNI player activity) and the ACPX engine (`libacpx_engine.so`, `android.app.NativeActivity`) |
 | Linux | `cargo build --release -p pal-vm --bin sena` | `target/release/sena` |
 | Windows | `platform/scripts/build_windows_msvc.cmd` | Windows executable; run in the MSVC environment |
 | Web | `platform/scripts/build_wasm.sh` | WASM browser shell |

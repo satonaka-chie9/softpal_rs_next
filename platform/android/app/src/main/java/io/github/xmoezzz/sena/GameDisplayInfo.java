@@ -16,21 +16,32 @@ public final class GameDisplayInfo {
     }
 
     public static GameDisplayInfo fromGameRoot(File root) {
+        return fromGameRoot(root, null);
+    }
+
+    /**
+     * Reads the display name and cover for a game root. The native probe is
+     * SoftPAL-specific, so an {@code engine} of {@link GameEngines#ACPX} skips
+     * it and uses the folder name instead.
+     */
+    public static GameDisplayInfo fromGameRoot(File root, @Nullable String engine) {
         String rootPath = root != null ? root.getAbsolutePath() : "";
         String name = null;
         String coverPath = null;
         String coverMime = null;
-        try {
-            name = safeTrim(NativeSena.gameNameFromDir(rootPath));
-            coverPath = safeTrim(NativeSena.gameCoverPathFromDir(rootPath));
-            coverMime = safeTrim(NativeSena.gameCoverMimeFromDir(rootPath));
-        } catch (Throwable t) {
-            // The engine library may be absent for this ABI, in which case the
-            // whole native bridge is unavailable. A tile still works without it:
-            // it falls back to the folder name and a generated cover.
-            name = null;
-            coverPath = null;
-            coverMime = null;
+        if (!GameEngines.ACPX.equals(engine)) {
+            try {
+                name = safeTrim(NativeSena.gameNameFromDir(rootPath));
+                coverPath = safeTrim(NativeSena.gameCoverPathFromDir(rootPath));
+                coverMime = safeTrim(NativeSena.gameCoverMimeFromDir(rootPath));
+            } catch (Throwable t) {
+                // The engine library may be absent for this ABI, in which case the
+                // whole native bridge is unavailable. A tile still works without it:
+                // it falls back to the folder name and a generated cover.
+                name = null;
+                coverPath = null;
+                coverMime = null;
+            }
         }
         if (name == null || name.isEmpty()) {
             name = fallbackName(root);

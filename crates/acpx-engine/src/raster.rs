@@ -21,7 +21,8 @@
 use anyhow::{Context, Result};
 use std::collections::HashMap;
 
-use crate::menu::{MenuDraw, Rect};
+use crate::menu::MenuDraw;
+pub use crate::menu::Rect;
 
 /// Logical screen size of the ADV view.
 pub const SCREEN_WIDTH: u32 = 1280;
@@ -70,7 +71,8 @@ impl Image {
         }
     }
 
-    fn pixel(&self, x: u32, y: u32) -> [u8; 4] {
+    /// One RGBA pixel; out-of-range coordinates read as transparent.
+    pub fn pixel(&self, x: u32, y: u32) -> [u8; 4] {
         if x >= self.width || y >= self.height {
             return [0, 0, 0, 0];
         }
@@ -170,22 +172,234 @@ impl Canvas {
             self.blit_exact(image, src_x as i64, src_y as i64, dst.x as i64, dst.y as i64, dst_w, dst_h, level);
             return;
         }
+        // Sampled scale: the source column of every destination column is
+        // identical for all rows, so map the columns once and index both
+        // buffers directly instead of calling `pixel`/`blend` per pixel
+        // (a zoomed 1280x720 background runs this loop a million times).
+        let mut columns = vec![0u32; dst_w as usize];
+        for (column, mapped) in columns.iter_mut().enumerate() {
+            let sx = (src_x + (column as f32 + 0.5) * src_w / dst_w as f32) as u32;
+            *mapped = sx.min(image.width.saturating_sub(1));
+        }
+        let dst_x = dst.x as i64;
+        let dst_y = dst.y as i64;
+        let canvas_w = self.width as i64;
+        let canvas_h = self.height as i64;
+        let x_start = dst_x.max(0);
+        let x_end = (dst_x + dst_w).min(canvas_w);
         for row in 0..dst_h {
+            let dy = dst_y + row;
+            if dy < 0 || dy >= canvas_h {
+                continue;
+            }
             let sy = (src_y + (row as f32 + 0.5) * src_h / dst_h as f32) as u32;
             let sy = sy.min(image.height.saturating_sub(1));
-            for column in 0..dst_w {
-                let sx = (src_x + (column as f32 + 0.5) * src_w / dst_w as f32) as u32;
-                let sx = sx.min(image.width.saturating_sub(1));
-                let [r, g, b, a] = image.pixel(sx, sy);
-                if a == 0 {
+            let source_row =
+                &image.pixels[(sy as usize * image.width as usize) * 4..][..image.width as usize * 4];
+            for (column, &sx) in columns.iter().enumerate() {
+                let dx = dst_x + column as i64;
+                if dx < x_start || dx >= x_end {
                     continue;
                 }
-                self.blend(
-                    dst.x as i64 + column,
-                    dst.y as i64 + row,
-                    [r, g, b, a],
-                    level,
-                );
+                let source = sx as usize * 4;
+                let alpha = source_row[source + 3];
+                if alpha == 0 {
+                    continue;
+                }
+                let target = (dy as usize * self.width as usize + dx as usize) * 4;
+                if alpha == 255 && level == 255 {
+                    self.pixels[target..target + 4]
+                        .copy_from_slice(&source_row[source..source + 4]);
+                    continue;
+                }
+                let alpha = (alpha as u32 * level as u32 + 127) / 255;
+                if alpha == 0 {
+                    continue;
+                }
+                let inverse = 255 - alpha;
+                for channel in 0..3 {
+                    let dst_c = self.pixels[target + channel] as u32;
+                    let src_c = source_row[source + channel] as u32;
+                    self.pixels[target + channel] =
+                        ((src_c * alpha + dst_c * inverse + 127) / 255) as u8;
+                }
+                let dst_a = self.pixels[target + 3] as u32;
+                self.pixels[target + 3] = (alpha + (dst_a * inverse + 127) / 255).min(255) as u8;
+            }
+        }
+    }
+
+    /// Additive blit of a sub-rectangle (`BLT_ADD`).
+    ///
+    /// The particles of a `MOT` animation and the logo shine of the title
+    /// screen are drawn this way: the source colour is added to the surface,
+    /// so transparent source pixels leave the picture untouched.
+    pub fn draw_image_region_add(&mut self, image: &Image, src: Rect, dst: Rect, level: u8) {
+        if level == 0 || dst.width <= 0.0 || dst.height <= 0.0 {
+            return;
+        }
+        let src_x = src.x.max(0.0);
+        let src_y = src.y.max(0.0);
+        let src_w = src.width.min(image.width as f32 - src_x).max(0.0);
+        let src_h = src.height.min(image.height as f32 - src_y).max(0.0);
+        if src_w <= 0.0 || src_h <= 0.0 {
+            return;
+        }
+        let dst_w = dst.width as i64;
+        let dst_h = dst.height as i64;
+        let dst_x = dst.x as i64;
+        let dst_y = dst.y as i64;
+        let x_start = dst_x.max(0);
+        let x_end = (dst_x + dst_w).min(self.width as i64);
+        if x_end <= x_start {
+            return;
+        }
+        let mut columns = vec![0u32; dst_w as usize];
+        for (column, mapped) in columns.iter_mut().enumerate() {
+            let sx = (src_x + (column as f32 + 0.5) * src_w / dst_w as f32) as u32;
+            *mapped = sx.min(image.width.saturating_sub(1));
+        }
+        for row in 0..dst_h {
+            let dy = dst_y + row;
+            if dy < 0 || dy >= self.height as i64 {
+                continue;
+            }
+            let sy = (src_y + (row as f32 + 0.5) * src_h / dst_h as f32) as u32;
+            let sy = sy.min(image.height.saturating_sub(1));
+            let source_row =
+                &image.pixels[(sy as usize * image.width as usize) * 4..][..image.width as usize * 4];
+            for (column, &sx) in columns.iter().enumerate() {
+                let dx = dst_x + column as i64;
+                if dx < x_start || dx >= x_end {
+                    continue;
+                }
+                let source = sx as usize * 4;
+                let alpha = (source_row[source + 3] as u32 * level as u32 + 127) / 255;
+                if alpha == 0 {
+                    continue;
+                }
+                let target = (dy as usize * self.width as usize + dx as usize) * 4;
+                for channel in 0..3 {
+                    let dst_c = self.pixels[target + channel] as u32;
+                    let src_c = source_row[source + channel] as u32;
+                    self.pixels[target + channel] = (dst_c + (src_c * alpha + 127) / 255).min(255) as u8;
+                }
+            }
+        }
+    }
+
+    /// Rotated blit of a sub-rectangle (sprite rotation, `sp_chg_rot`).
+    ///
+    /// `dst` is the unrotated box of the sprite; the result turns around its
+    /// centre by `angle` radians. `additive` selects the `BLT_ADD`
+    /// compositing the `MOT` particles use.
+    pub fn draw_image_region_rotated(
+        &mut self,
+        image: &Image,
+        src: Rect,
+        dst: Rect,
+        angle: f32,
+        level: u8,
+        additive: bool,
+    ) {
+        let pivot = (dst.x + dst.width / 2.0, dst.y + dst.height / 2.0);
+        self.draw_image_region_rotated_around(image, src, dst, angle, pivot, level, additive);
+    }
+
+    /// Rotated blit around an explicit canvas-space pivot. Layered `LSF`
+    /// images use this with their common anchor, rather than rotating every
+    /// part around its own centre.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_image_region_rotated_around(
+        &mut self,
+        image: &Image,
+        src: Rect,
+        dst: Rect,
+        angle: f32,
+        pivot: (f32, f32),
+        level: u8,
+        additive: bool,
+    ) {
+        if level == 0 || dst.width <= 0.0 || dst.height <= 0.0 {
+            return;
+        }
+        let (sin, cos) = angle.sin_cos();
+        let rotate = |x: f32, y: f32| {
+            let x = x - pivot.0;
+            let y = y - pivot.1;
+            (
+                pivot.0 + x * cos - y * sin,
+                pivot.1 + x * sin + y * cos,
+            )
+        };
+        let corners = [
+            rotate(dst.x, dst.y),
+            rotate(dst.x + dst.width, dst.y),
+            rotate(dst.x, dst.y + dst.height),
+            rotate(dst.x + dst.width, dst.y + dst.height),
+        ];
+        let x_start = corners
+            .iter()
+            .map(|point| point.0)
+            .fold(f32::INFINITY, f32::min)
+            .floor() as i64;
+        let x_end = corners
+            .iter()
+            .map(|point| point.0)
+            .fold(f32::NEG_INFINITY, f32::max)
+            .ceil() as i64;
+        let y_start = corners
+            .iter()
+            .map(|point| point.1)
+            .fold(f32::INFINITY, f32::min)
+            .floor() as i64;
+        let y_end = corners
+            .iter()
+            .map(|point| point.1)
+            .fold(f32::NEG_INFINITY, f32::max)
+            .ceil() as i64;
+        for dy in y_start.max(0)..y_end.min(self.height as i64) {
+            for dx in x_start.max(0)..x_end.min(self.width as i64) {
+                let rx = dx as f32 + 0.5 - pivot.0;
+                let ry = dy as f32 + 0.5 - pivot.1;
+                // Inverse rotation back into the unrotated sprite box.
+                let u = rx * cos + ry * sin;
+                let v = -rx * sin + ry * cos;
+                let sx = src.x
+                    + ((pivot.0 + u - dst.x) / dst.width * src.width).floor();
+                let sy = src.y
+                    + ((pivot.1 + v - dst.y) / dst.height * src.height).floor();
+                if sx < src.x.max(0.0)
+                    || sy < src.y.max(0.0)
+                    || sx >= (src.x + src.width).min(image.width as f32)
+                    || sy >= (src.y + src.height).min(image.height as f32)
+                {
+                    continue;
+                }
+                let source = ((sy as u32 * image.width + sx as u32) * 4) as usize;
+                let alpha = (image.pixels[source + 3] as u32 * level as u32 + 127) / 255;
+                if alpha == 0 {
+                    continue;
+                }
+                let target = ((dy as u32 * self.width + dx as u32) * 4) as usize;
+                if additive {
+                    for channel in 0..3 {
+                        let dst_c = self.pixels[target + channel] as u32;
+                        let src_c = image.pixels[source + channel] as u32;
+                        self.pixels[target + channel] =
+                            (dst_c + (src_c * alpha + 127) / 255).min(255) as u8;
+                    }
+                    continue;
+                }
+                let inverse = 255 - alpha;
+                for channel in 0..3 {
+                    let dst_c = self.pixels[target + channel] as u32;
+                    let src_c = image.pixels[source + channel] as u32;
+                    self.pixels[target + channel] =
+                        ((src_c * alpha + dst_c * inverse + 127) / 255) as u8;
+                }
+                let dst_a = self.pixels[target + 3] as u32;
+                self.pixels[target + 3] = (alpha + (dst_a * inverse + 127) / 255).min(255) as u8;
             }
         }
     }
@@ -327,6 +541,31 @@ pub struct GlyphCell {
     pub cell: u8,
     /// Half-width glyph (ASCII and half-width kana).
     pub half_width: bool,
+}
+
+/// Draw bitmap-font text onto an [`Image`], the surface type `MOT` pages use
+/// (`P_TEXT` of `misc/anime.c`).
+#[allow(clippy::too_many_arguments)]
+pub fn draw_text_on_image<F>(
+    glyphs: &mut GlyphLibrary,
+    image: &mut Image,
+    x: i64,
+    y: i64,
+    size: u32,
+    text: &str,
+    color: [u8; 4],
+    level: u8,
+    load: &mut F,
+) where
+    F: FnMut(u8, u8) -> Option<Vec<u8>>,
+{
+    let mut canvas = Canvas {
+        width: image.width,
+        height: image.height,
+        pixels: std::mem::take(&mut image.pixels),
+    };
+    glyphs.draw_text(&mut canvas, x, y, size, text, color, None, level, load);
+    image.pixels = canvas.pixels;
 }
 
 /// Bitmap-font folder for a text size (`get_emb_font_id`).
@@ -634,6 +873,101 @@ pub fn composite_menu<F>(
     }
 }
 
+/// Layer post effects of `save_temp->cg.layer[i].filter` (`global.h`).
+///
+/// `filter_image` of `adv/view.inc` applies them to the image pixels before
+/// the layer is drawn; the low 24 bits are the colour the effect uses.
+pub const FLT_MONOTONE: i32 = 0x0100_0000;
+pub const FLT_NEGA: i32 = 0x0200_0000;
+pub const FLT_SHADE: i32 = 0x0400_0000;
+pub const FLT_MULTIPLY: i32 = 0x0800_0000;
+pub const FLT_OVERLAY: i32 = 0x1000_0000;
+pub const FLT_BLEND_D2: i32 = 0x2000_0000;
+pub const FLT_BLEND_D4: i32 = 0x4000_0000;
+pub const FLT_BLEND_D8: i32 = i32::MIN;
+
+/// Apply a layer filter to every pixel of `image`.
+///
+/// Mirrors `filter_image` of `adv/view.inc`: a monotone pass, then the
+/// negate / multiply / overlay passes over a version of the image where the
+/// whole canvas is filled with the filter colour, then the partial blends
+/// back towards the original pixels. The alpha channel is untouched, so the
+/// effect layer keeps its soft edges.
+///
+/// The blur of `FLT_SHADE` needs the engine's `blur` kernel and is not
+/// modelled; that bit is dropped and the caller renders the plain image.
+pub fn filter_image(image: &Image, mode: i32) -> Option<Image> {
+    if mode == 0 {
+        return None;
+    }
+    let color = mode & 0x00ff_ffff;
+    let fill = [
+        ((color >> 16) & 0xff) as u32,
+        ((color >> 8) & 0xff) as u32,
+        (color & 0xff) as u32,
+    ];
+    let mut out = image.clone();
+    if mode & FLT_MONOTONE != 0 {
+        for pixel in out.pixels.chunks_exact_mut(4) {
+            let luma = (pixel[0] as u32 * 77 + pixel[1] as u32 * 150 + pixel[2] as u32 * 29) >> 8;
+            for channel in 0..3 {
+                pixel[channel] = (luma * fill[channel] / 255) as u8;
+            }
+        }
+    }
+    if mode & FLT_NEGA != 0 {
+        for pixel in out.pixels.chunks_exact_mut(4) {
+            for channel in 0..3 {
+                pixel[channel] = 255 - pixel[channel];
+            }
+        }
+    }
+    if mode & FLT_MULTIPLY != 0 {
+        for pixel in out.pixels.chunks_exact_mut(4) {
+            for channel in 0..3 {
+                pixel[channel] = (pixel[channel] as u32 * fill[channel] / 255) as u8;
+            }
+        }
+    }
+    if mode & FLT_OVERLAY != 0 {
+        for pixel in out.pixels.chunks_exact_mut(4) {
+            for channel in 0..3 {
+                let src = pixel[channel] as u32;
+                let dst = fill[channel];
+                pixel[channel] = if src < 128 {
+                    (2 * src * dst / 255) as u8
+                } else {
+                    (255 - 2 * (255 - src) * (255 - dst) / 255) as u8
+                };
+            }
+        }
+    }
+    if mode & (FLT_BLEND_D2 | FLT_BLEND_D4 | FLT_BLEND_D8) != 0 {
+        let mut level = 255u32;
+        if mode & FLT_BLEND_D2 != 0 {
+            level -= 128;
+        }
+        if mode & FLT_BLEND_D4 != 0 {
+            level -= 64;
+        }
+        if mode & FLT_BLEND_D8 != 0 {
+            level -= 32;
+        }
+        for (pixel, original) in out
+            .pixels
+            .chunks_exact_mut(4)
+            .zip(image.pixels.chunks_exact(4))
+        {
+            for channel in 0..3 {
+                let filtered = pixel[channel] as u32;
+                let original = original[channel] as u32;
+                pixel[channel] = ((filtered * level + original * (255 - level)) / 255) as u8;
+            }
+        }
+    }
+    Some(out)
+}
+
 /// Texture of the full-screen ADV shading (`proc_frame` 0).
 pub const TEXT_FRAME_BACKDROP_ASSET: &str = "sys\\adv\\text_frame00.png";
 /// Texture of the text window panel (`proc_frame` 1).
@@ -651,6 +985,13 @@ pub const ADV_EDGE_COLOR: [u8; 4] = [0, 0, 0, 127];
 pub const ADV_DROP_OFFSET: i64 = 2;
 /// Pitch of one text line (`newline_message`: `afont_y += 24 + 12`).
 pub const ADV_LINE_HEIGHT: i64 = 36;
+/// Ruby reserve above a line (`mess.ruby_space` of `print_text`).
+///
+/// `process_char` places a glyph at
+/// `margin_top + y + ruby_h + font_h - font_size`, and `hyphenation_text`
+/// always starts `ruby_h` at this value, so every line sits this far below
+/// the top of its text area.
+pub const ADV_RUBY_SPACE: i64 = 12;
 /// Left inset of a message that does not start with a bracket
 /// (`afont_x = 24` in `print_message`).
 pub const ADV_INDENT: i64 = 24;
@@ -705,7 +1046,7 @@ pub fn strip_adv_markup(text: &str) -> String {
 
 /// Characters a message may open with to suppress the left inset
 /// (`check_bracket` of the native text code).
-fn is_opening_bracket(ch: char) -> bool {
+pub fn is_opening_bracket(ch: char) -> bool {
     matches!(
         ch,
         '「' | '『'
@@ -763,6 +1104,64 @@ pub fn adv_text_lines(body: &str, width: u32) -> (i64, Vec<String>) {
     (indent, lines)
 }
 
+/// Gap between the last glyph and the click-wait cursor
+/// (`click_cursor_x = afont[i].x + rc_width(...) + 22`).
+pub const ADV_CURSOR_RIGHT: i64 = 22;
+/// Distance from the glyph line to the cursor's anchor: half a glyph, so the
+/// cursor sits beside the last character.
+///
+/// `print_message` computes `click_cursor_y = afont[i].y - 12 - 106` in a
+/// commented-out block, with the fixed `(1130, 666)` pair active instead. The
+/// `106` is the hot spot of the native cursor sprite, whose art sits at the
+/// centre of its 68x68 sheet (`cx = cy = 34` in `mot\adv_keywait.mot`), so the
+/// port anchors the animation on the middle of the glyph line instead.
+pub const ADV_CURSOR_MID: i64 = ADV_TEXT_SIZE as i64 / 2;
+/// A cursor this close to the right edge of the text area wraps
+/// (`click_cursor_x >= afont_area.right - 44`).
+pub const ADV_CURSOR_WRAP: i64 = 44;
+
+/// Screen position and advance width of the last glyph of a parked message
+/// (`afont[afont_count - 1]` of `print_message`).
+///
+/// `offset` is the message offset (`tinfo->dx` / `tinfo->dy`). A message that
+/// ends with a line break has no glyph on that last line, so the last
+/// non-empty line wins.
+pub fn adv_last_glyph(frame: u32, body: &str, offset: (i32, i32)) -> Option<(f32, f32, f32)> {
+    let area = adv_text_area(frame);
+    let (indent, lines) = adv_text_lines(body, area.width as u32);
+    let index = lines.iter().rposition(|line| !line.is_empty())?;
+    let line = &lines[index];
+    let x = area.x as i64 + if index == 0 { indent } else { 0 } + offset.0 as i64;
+    let y = area.y as i64
+        + ADV_RUBY_SPACE
+        + offset.1 as i64
+        + index as i64 * ADV_LINE_HEIGHT;
+    let mut cursor = x;
+    let mut left = x;
+    let mut width = 0u32;
+    for ch in line.chars() {
+        left = cursor;
+        width = glyph_advance(ch, ADV_TEXT_SIZE);
+        cursor = left + width as i64;
+    }
+    Some((left as f32, y as f32, width as f32))
+}
+
+/// Anchor of the click-wait cursor (`click_cursor_on(click_cursor_x,
+/// click_cursor_y)` of `print_message`): right of the last glyph, wrapped to
+/// the next line when it would leave the text area.
+pub fn adv_click_cursor_point(frame: u32, body: &str, offset: (i32, i32)) -> Option<(f32, f32)> {
+    let area = adv_text_area(frame);
+    let (glyph_x, glyph_y, width) = adv_last_glyph(frame, body, offset)?;
+    let mut x = glyph_x as i64 + width as i64 + ADV_CURSOR_RIGHT;
+    let mut y = glyph_y as i64 + ADV_CURSOR_MID;
+    if x >= area.x as i64 + area.width as i64 - ADV_CURSOR_WRAP {
+        x = area.x as i64 + ADV_CURSOR_RIGHT;
+        y += ADV_LINE_HEIGHT;
+    }
+    Some((x as f32, y as f32))
+}
+
 /// Render one message into a surface the size of its text area.
 ///
 /// The caller blits the result at [`adv_text_area`]. Drawing a glyph with its
@@ -782,10 +1181,13 @@ where
     let (indent, lines) = adv_text_lines(body, area.width as u32);
     for (index, line) in lines.iter().enumerate() {
         let x = if index == 0 { indent } else { 0 } + offset.0 as i64;
-        let y = offset.1 as i64 + index as i64 * ADV_LINE_HEIGHT;
-        if y >= canvas.height as i64 {
+        // The page limit is the line offset without the ruby reserve
+        // (`mes->y >= mes->height` in `process_text`).
+        let layout_y = index as i64 * ADV_LINE_HEIGHT;
+        if layout_y >= canvas.height as i64 {
             break;
         }
+        let y = ADV_RUBY_SPACE + offset.1 as i64 + layout_y;
         glyphs.draw_text(
             &mut canvas,
             x + ADV_DROP_OFFSET,
@@ -825,7 +1227,7 @@ pub fn draw_adv_name<F>(
     glyphs.draw_text(
         canvas,
         ADV_NAME_DROP_ORIGIN.0,
-        ADV_NAME_DROP_ORIGIN.1,
+        ADV_NAME_DROP_ORIGIN.1 + ADV_RUBY_SPACE,
         ADV_TEXT_SIZE,
         name,
         ADV_EDGE_COLOR,
@@ -836,7 +1238,7 @@ pub fn draw_adv_name<F>(
     glyphs.draw_text(
         canvas,
         ADV_NAME_ORIGIN.0,
-        ADV_NAME_ORIGIN.1,
+        ADV_NAME_ORIGIN.1 + ADV_RUBY_SPACE,
         ADV_TEXT_SIZE,
         name,
         [color[0], color[1], color[2], 255],
@@ -881,6 +1283,8 @@ pub struct SpritePlacement {
     /// Zoom in percent (`CV_ZX` / `CV_ZY`).
     pub zoom_x: i32,
     pub zoom_y: i32,
+    /// Clockwise rotation in degrees around the layer anchor (`CV_ROT`).
+    pub rotation: i32,
     /// Layer alpha in percent (`CV_ALPHA`).
     pub alpha: i32,
 }
@@ -892,6 +1296,7 @@ impl Default for SpritePlacement {
             y: 0,
             zoom_x: 100,
             zoom_y: 100,
+            rotation: 0,
             alpha: 100,
         }
     }
@@ -946,7 +1351,25 @@ impl Sprite {
                 width: part.image.width as f32 * zoom_x,
                 height: part.image.height as f32 * zoom_y,
             };
-            canvas.draw_image(&part.image, rect, level);
+            if placement.rotation.rem_euclid(360) == 0 {
+                canvas.draw_image(&part.image, rect, level);
+            } else {
+                let src = Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    width: part.image.width as f32,
+                    height: part.image.height as f32,
+                };
+                canvas.draw_image_region_rotated_around(
+                    &part.image,
+                    src,
+                    rect,
+                    (placement.rotation as f32).to_radians(),
+                    (placement.x as f32, placement.y as f32),
+                    level,
+                    false,
+                );
+            }
         }
     }
 }
@@ -1236,6 +1659,35 @@ mod tests {
     }
 
     #[test]
+    fn rotated_blit_turns_the_sprite_around_its_centre() {
+        let image = Image {
+            width: 2,
+            height: 2,
+            pixels: vec![
+                255, 0, 0, 255, 0, 255, 0, 255, // red, green
+                0, 0, 255, 255, 255, 255, 255, 255, // blue, white
+            ],
+        };
+        let mut canvas = Canvas::new(2, 2);
+        canvas.draw_image_region_rotated(
+            &image,
+            Rect { x: 0.0, y: 0.0, width: 2.0, height: 2.0 },
+            Rect { x: 0.0, y: 0.0, width: 2.0, height: 2.0 },
+            std::f32::consts::FRAC_PI_2,
+            255,
+            false,
+        );
+        let pixel = |x: usize, y: usize| {
+            let index = (y * 2 + x) * 4;
+            [canvas.pixels[index], canvas.pixels[index + 1], canvas.pixels[index + 2]]
+        };
+        assert_eq!(pixel(0, 0), [0, 0, 255], "the bottom-left corner moves to the top-left");
+        assert_eq!(pixel(1, 0), [255, 0, 0]);
+        assert_eq!(pixel(0, 1), [255, 255, 255]);
+        assert_eq!(pixel(1, 1), [0, 255, 0]);
+    }
+
+    #[test]
     fn hovered_and_pressed_entries_use_their_pattern_rows() {
         let mut menu = menu_with(1);
         let rest = menu.rect_at(0);
@@ -1373,6 +1825,34 @@ mod tests {
     }
 
     #[test]
+    fn layered_sprite_rotates_around_its_shared_anchor() {
+        let sprite = Sprite {
+            width: 8,
+            height: 8,
+            anchor_x: 4,
+            anchor_y: 4,
+            parts: vec![part([255, 0, 0, 255], 0, 0, 4, 0)],
+        };
+        let mut canvas = Canvas::new(20, 20);
+        sprite.draw(
+            &mut canvas,
+            SpritePlacement {
+                x: 10,
+                y: 10,
+                rotation: 90,
+                ..SpritePlacement::default()
+            },
+            &[0u8; 256],
+        );
+        let pixel = |x: usize, y: usize| {
+            let index = (y * 20 + x) * 4;
+            canvas.pixels[index..index + 4].to_vec()
+        };
+        assert_eq!(pixel(11, 11), vec![255, 0, 0, 255]);
+        assert_eq!(pixel(11, 7), vec![0, 0, 0, 0]);
+    }
+
+    #[test]
     fn text_panel_sits_at_the_bottom_centre() {
         // Composite_text_frame places the panel with its anchor at (640, 720).
         // TEXT_FRAME_PANEL_ANCHOR = (690, 228), so the panel top-left is at
@@ -1390,6 +1870,139 @@ mod tests {
         // Inside the panel rectangle should carry the panel colour.
         assert_eq!(at(0, 492), vec![10, 20, 30, 255]);
         assert_eq!(at(49, 541), vec![10, 20, 30, 255]);
+    }
+
+    /// One synthetic font sheet for `face` whose cell `(row, cell)` is a solid
+    /// white 24x24 glyph mask, encoded as PNG like the archive members.
+    fn glyph_sheet_png(face: u8, row: u8, cell: u8) -> Vec<u8> {
+        let mut sheet = Image {
+            width: 384,
+            height: 144,
+            pixels: vec![0; 384 * 144 * 4],
+        };
+        let cell_size = 24;
+        let x = (cell as u32 % 16) * cell_size;
+        let y = (cell as u32 / 16) * cell_size;
+        for cy in 0..cell_size {
+            for cx in 0..cell_size {
+                let index = (((y + cy) * 384 + x + cx) * 4) as usize;
+                sheet.pixels[index] = 255;
+                sheet.pixels[index + 1] = 255;
+                sheet.pixels[index + 2] = 255;
+                sheet.pixels[index + 3] = 255;
+            }
+        }
+        let _ = face;
+        png_bytes(&{
+            let mut canvas = Canvas::new(sheet.width, sheet.height);
+            canvas.pixels = sheet.pixels;
+            canvas
+        })
+    }
+
+    #[test]
+    fn adv_message_lands_in_its_text_area() {
+        // What `composite_scene` does with a parked message: render the body
+        // and blit it at the text area of the frame. A white glyph with a
+        // black drop shadow at (2, 2) must show up at the area origin plus the
+        // message indent.
+        let mut glyphs = GlyphLibrary::new();
+        let sheets: HashMap<(u8, u8), Vec<u8>> = HashMap::from([((24u8, 3u8), glyph_sheet_png(24, 3, 1))]);
+        let mut load = |face: u8, row: u8| sheets.get(&(face, row)).cloned();
+        let surface = render_adv_text(1, "あ", (0, 0), &mut glyphs, &mut load);
+        assert_eq!((surface.width, surface.height), (816, 108));
+        let area = adv_text_area(1);
+        let mut canvas = Canvas::new(SCREEN_WIDTH, SCREEN_HEIGHT);
+        // A magenta backdrop makes the half-transparent drop shadow visible.
+        canvas.clear([255, 0, 255, 255]);
+        canvas.draw_image(
+            &surface.into_image(),
+            Rect {
+                x: area.x,
+                y: area.y,
+                width: 816.0,
+                height: 108.0,
+            },
+            255,
+        );
+        let at = |x: i64, y: i64| {
+            let index = ((y as u32 * SCREEN_WIDTH + x as u32) * 4) as usize;
+            [
+                canvas.pixels[index],
+                canvas.pixels[index + 1],
+                canvas.pixels[index + 2],
+                canvas.pixels[index + 3],
+            ]
+        };
+        // 'あ' is not an opening bracket, so the indent is ADV_INDENT: the
+        // glyph sits at (283 + 24, 573 + 12) on screen, the ruby reserve of
+        // the native first line included.
+        assert_eq!(
+            at(
+                area.x as i64 + ADV_INDENT,
+                area.y as i64 + ADV_RUBY_SPACE
+            ),
+            ADV_TEXT_COLOR
+        );
+        // The drop shadow peeks one pixel beyond the glyph edge: the glyph
+        // covers [indent, indent+24), its one-pixel edge [indent-1,
+        // indent+25), and the shadow (offset 2) [indent+2, indent+26).
+        assert_eq!(
+            at(
+                area.x as i64 + ADV_INDENT + 25,
+                area.y as i64 + ADV_RUBY_SPACE + 25
+            ),
+            [128, 0, 128, 255]
+        );
+        // Frame 0 uses the tall top area instead.
+        let top = adv_text_area(0);
+        assert_eq!((top.x, top.y), (273.0, 64.0));
+    }
+
+    #[test]
+    fn multiply_filter_tints_without_touching_alpha() {
+        // `filter_image` with FLT_MULTIPLY: the layer colour multiplies the
+        // pixels, which is how a night background turns green-blue.
+        let mut image = Image {
+            width: 2,
+            height: 1,
+            pixels: vec![205, 205, 205, 255, 10, 20, 30, 128],
+        };
+        image = filter_image(&image, FLT_MULTIPLY | 0x00aa_bbaa).expect("filtered");
+        assert_eq!(&image.pixels[0..4], &[136, 150, 136, 255]);
+        assert_eq!(&image.pixels[4..8], &[6, 14, 20, 128]);
+        assert!(filter_image(&image, 0).is_none());
+    }
+
+    #[test]
+    fn click_cursor_sits_right_of_the_last_glyph() {
+        // Frame 1 has its area at (283, 573). The 24 px inset puts one
+        // full-width glyph at x = 307, and the cursor 22 px past its right
+        // edge, `ADV_CURSOR_UP` above the line.
+        let (x, y) = adv_click_cursor_point(1, "あ", (0, 0)).expect("a glyph");
+        assert_eq!(x, 283.0 + 24.0 + 24.0 + 22.0);
+        assert_eq!(y, 573.0 + ADV_RUBY_SPACE as f32 + ADV_CURSOR_MID as f32);
+    }
+
+    #[test]
+    fn click_cursor_wraps_to_the_next_line_at_the_right_edge() {
+        // 33 full-width glyphs fill the line, so the cursor wraps to the left
+        // edge of the area one line lower (`afont_area.left + 22`).
+        let text = "あ".repeat(33);
+        let (x, y) = adv_click_cursor_point(1, &text, (0, 0)).expect("glyphs");
+        assert_eq!(x, 283.0 + 22.0);
+        assert_eq!(
+            y,
+            573.0 + ADV_RUBY_SPACE as f32 + ADV_CURSOR_MID as f32 + ADV_LINE_HEIGHT as f32
+        );
+    }
+
+    #[test]
+    fn click_cursor_follows_the_message_offset() {
+        let (_, base) = adv_click_cursor_point(1, "あい", (0, 0)).expect("glyphs");
+        let (x, y) = adv_click_cursor_point(1, "あい", (6, 4)).expect("glyphs");
+        assert_eq!(x, 283.0 + 6.0 + 24.0 + 24.0 + 24.0 + 22.0);
+        assert_eq!(y, base + 4.0);
     }
 
     #[test]

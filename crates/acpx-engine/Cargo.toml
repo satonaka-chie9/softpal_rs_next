@@ -45,13 +45,18 @@ bincode = "1.3"
 toml = "0.8"
 dirs = "5.0"
 
+# Local wall clock of `gettime()` (`GVAR_PC_DATE` / `GVAR_PC_TIME`) and the
+# save-file times the screens display; the tree already builds this release
+# through `image`.
+time = { version = "0.3", default-features = false, features = ["std", "local-offset"] }
+
 # Android-only dependency: ndk-sys (pulled in by android-activity) refuses to
 # compile for non-Android hosts, so the dep is target-gated like winit does it.
 [target.'cfg(target_os = "android")'.dependencies]
 android-activity = { version = "0.6", features = ["native-activity"], optional = true }
 
 [features]
-default = ["renderer-software"]
+default = ["renderer-software", "audio-kira"]
 renderer-wgpu = []
 renderer-software = ["softbuffer"]
 audio-kira = ["kira"]

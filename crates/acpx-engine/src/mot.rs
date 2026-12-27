@@ -308,7 +308,7 @@ impl Mot {
 
 /// One running sprite of the animation.
 #[derive(Debug, Clone)]
-struct MotSprite {
+pub(crate) struct MotSprite {
     parent: Option<usize>,
     /// Offset from the parent sprite's anchor (the root ignores this).
     x: i32,
@@ -355,7 +355,7 @@ pub struct MotPlayer {
     /// Writable surfaces of the `F_BLANK` / `F_DIFF` bitmaps the drawing
     /// opcodes edited (`bmp->img->page`). Created on first use.
     pages: Vec<Option<Image>>,
-    sprites: Vec<MotSprite>,
+    pub(crate) sprites: Vec<MotSprite>,
     /// `sa_var` of the root, shared with every child (`child->gvar = sa->gvar`).
     globals: [i32; GVAR_COUNT],
     /// Requests the script made for the host, drained by [`Self::take_events`].

@@ -181,6 +181,13 @@ public final class LauncherActivity extends AppCompatActivity implements GameAda
     @Override
     public void onGameClicked(GameEntry e) {
         try {
+            if (GameEngines.ACPX.equals(e.engine)) {
+                // ACPX games run in the libacpx_engine.so NativeActivity, which
+                // reads its game root / user root markers at startup.
+                AcpxLaunchConfig.write(this, e.id, e.rootPath);
+                startActivity(new Intent(this, android.app.NativeActivity.class));
+                return;
+            }
             // Write launch config that native code can read on startup.
             LaunchConfig.write(this, e.rootPath, e.nls, e.lang);
 
@@ -206,7 +213,7 @@ public final class LauncherActivity extends AppCompatActivity implements GameAda
         items[3 + langs.length] = "Remove";
 
         new AlertDialog.Builder(this)
-                .setTitle(e.title)
+                .setTitle(e.title + "  (" + GameEngines.label(e.engine) + ")")
                 .setItems(items, (d, which) -> {
                     try {
                         if (which >= 0 && which < 3) {

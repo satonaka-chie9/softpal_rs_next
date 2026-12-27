@@ -34,6 +34,22 @@
             android:configChanges="keyboard|keyboardHidden|navigation|orientation|screenLayout|screenSize|smallestScreenSize|uiMode">
         </activity>
 
+        <!-- ACPX player: libacpx_engine.so behind android-activity's
+             NativeActivity glue (winit event loop + softbuffer surface).
+             The launcher writes game_root.txt / acpx_user_root.txt into the
+             app data dir before starting this activity. -->
+        <activity
+            android:name="android.app.NativeActivity"
+            android:exported="false"
+            android:label="@string/app_name"
+            android:theme="@style/Theme.Sena"
+            android:screenOrientation="sensorLandscape"
+            android:configChanges="keyboard|keyboardHidden|navigation|orientation|screenLayout|screenSize|smallestScreenSize|uiMode">
+            <meta-data
+                android:name="android.app.lib_name"
+                android:value="acpx_engine" />
+        </activity>
+
     </application>
 
 </manifest>

@@ -96,10 +96,17 @@ impl WindowHost {
         let outcome = self.runtime.block_on(async {
             let update_started = Instant::now();
             engine.update().await?;
+            // The wheel is consumed once per frame, like the native `gms.z`
+            // pump (one notch = one step, X11 reports a notch twice).
+            engine.handle_wheel().await?;
             update_took = update_started.elapsed();
-            if auto_advance && engine.vm_state().wait_state() != WaitState::Choice {
-                // A reader keeps pressing the decide key; at a choice menu the
-                // playback stops so the menu stays on screen.
+            if auto_advance
+                && engine.vm_state().wait_state() != WaitState::Choice
+                && !engine.popup().is_open()
+            {
+                // A reader keeps pressing the decide key; at a choice menu or
+                // while the right-click menu is open the playback stops so the
+                // menu stays on screen.
                 engine.handle_key_down(crate::input::KeyCode::from(
                     winit::keyboard::KeyCode::Enter,
                 ));

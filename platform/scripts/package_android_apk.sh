@@ -10,6 +10,12 @@ JNI_LIBS_DIR="${APP_DIR}/src/main/jniLibs"
 SENA_CARGO_PKG="${SENA_CARGO_PKG:-pal-vm}"
 SENA_RUST_LIB_NAME="${SENA_RUST_LIB_NAME:-pal_vm}"
 SENA_SO_NAME="${SENA_SO_NAME:-sena}"
+# The ACPX engine ships in the same APK as its own cdylib behind the
+# android.app.NativeActivity entry point (manifest meta-data android.app.lib_name).
+# It needs the `android` feature for the android-activity glue.
+ACPX_CARGO_PKG="${ACPX_CARGO_PKG:-acpx-engine}"
+ACPX_RUST_LIB_NAME="${ACPX_RUST_LIB_NAME:-acpx_engine}"
+ACPX_FEATURES="${ACPX_FEATURES:-android}"
 ANDROID_PLATFORM="${ANDROID_PLATFORM:-28}"
 VARIANT="${VARIANT:-debug}"
 ABIS="${ABIS:-arm64-v8a x86_64}"
@@ -78,6 +84,12 @@ echo "[android] Building Rust shared library via cargo ndk ..."
 cargo ndk $(for abi in ${ABIS}; do printf -- "-t %s " "${abi}"; done) \
   -o "${JNI_LIBS_DIR}" \
   build ${CARGO_PROFILE_ARGS[@]+"${CARGO_PROFILE_ARGS[@]}"} -p "${SENA_CARGO_PKG}" --lib
+
+echo "[android] Building ACPX engine via cargo ndk ..."
+cargo ndk $(for abi in ${ABIS}; do printf -- "-t %s " "${abi}"; done) \
+  -o "${JNI_LIBS_DIR}" \
+  build ${CARGO_PROFILE_ARGS[@]+"${CARGO_PROFILE_ARGS[@]}"} -p "${ACPX_CARGO_PKG}" --lib \
+  --features "${ACPX_FEATURES}"
 popd >/dev/null
 
 # Cargo outputs lib${SENA_RUST_LIB_NAME}.so for the pal-vm package.
@@ -95,6 +107,11 @@ for abi in ${ABIS}; do
   so_path="${JNI_LIBS_DIR}/${abi}/lib${SENA_SO_NAME}.so"
   if [[ ! -f "${so_path}" ]]; then
     echo "ERROR: Missing ${so_path}" >&2
+    missing=1
+  fi
+  acpx_path="${JNI_LIBS_DIR}/${abi}/lib${ACPX_RUST_LIB_NAME}.so"
+  if [[ ! -f "${acpx_path}" ]]; then
+    echo "ERROR: Missing ${acpx_path}" >&2
     missing=1
   fi
 done
